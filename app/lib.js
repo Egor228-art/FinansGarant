@@ -1,10 +1,22 @@
 import { sql } from '@vercel/postgres';
 import bcrypt from 'bcryptjs';
 
-// Автоматическое создание всех таблиц
+// Используем правильную переменную окружения
+const connectionString = process.env.POSTGRES_URL_FINANS || process.env.POSTGRES_URL;
+
+if (!connectionString) {
+  console.error('❌ Нет строки подключения к базе данных');
+}
+
+// Создаем клиент с явной строкой подключения
+const sqlClient = connectionString ? require('@vercel/postgres').sql : sql;
+
+// Инициализация таблиц
 export async function initTables() {
   try {
-    await sql`
+    const client = connectionString ? require('@vercel/postgres').sql : sql;
+    
+    await client`
       CREATE TABLE IF NOT EXISTS users (
         id SERIAL PRIMARY KEY,
         email VARCHAR(255) UNIQUE NOT NULL,
@@ -15,7 +27,7 @@ export async function initTables() {
       )
     `;
     
-    await sql`
+    await client`
       CREATE TABLE IF NOT EXISTS accounts (
         id SERIAL PRIMARY KEY,
         user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -26,7 +38,7 @@ export async function initTables() {
       )
     `;
     
-    await sql`
+    await client`
       CREATE TABLE IF NOT EXISTS cards (
         id SERIAL PRIMARY KEY,
         user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -39,7 +51,7 @@ export async function initTables() {
       )
     `;
     
-    await sql`
+    await client`
       CREATE TABLE IF NOT EXISTS transactions (
         id SERIAL PRIMARY KEY,
         from_account_id INTEGER REFERENCES accounts(id),
@@ -57,13 +69,20 @@ export async function initTables() {
   }
 }
 
-// Вызываем при старте
-initTables();
+// Функция для получения sql клиента
+function getSqlClient() {
+  if (connectionString) {
+    const { sql } = require('@vercel/postgres');
+    return sql;
+  }
+  return sql;
+}
 
-// ============ ПОЛЬЗОВАТЕЛИ ============
+// Пользователи
 export async function getUserByEmail(email) {
   try {
-    const { rows } = await sql`SELECT * FROM users WHERE email = ${email}`;
+    const client = getSqlClient();
+    const { rows } = await client`SELECT * FROM users WHERE email = ${email}`;
     return rows[0];
   } catch (error) {
     console.error('Ошибка поиска:', error.message);
@@ -74,15 +93,17 @@ export async function getUserByEmail(email) {
 export async function createUser(email, password, name, phone = '') {
   try {
     const hashedPassword = await bcrypt.hash(password, 10);
-    const { rows } = await sql`
+    const client = getSqlClient();
+    
+    const { rows } = await client`
       INSERT INTO users (email, password, name, phone)
       VALUES (${email}, ${hashedPassword}, ${name}, ${phone})
       RETURNING id, email, name
     `;
     
-    // Создаем основной счет с приветственным бонусом
+    // Создаем основной счет
     const accountNumber = `40817${Date.now()}${Math.floor(Math.random() * 10000)}`;
-    await sql`
+    await client`
       INSERT INTO accounts (user_id, account_number, balance)
       VALUES (${rows[0].id}, ${accountNumber}, 10000)
     `;
@@ -94,10 +115,11 @@ export async function createUser(email, password, name, phone = '') {
   }
 }
 
-// ============ СЧЕТА ============
+// Счета
 export async function getUserAccounts(userId) {
   try {
-    const { rows } = await sql`
+    const client = getSqlClient();
+    const { rows } = await client`
       SELECT * FROM accounts 
       WHERE user_id = ${userId} 
       ORDER BY created_at DESC
@@ -109,20 +131,11 @@ export async function getUserAccounts(userId) {
   }
 }
 
-export async function getAccountById(accountId) {
-  try {
-    const { rows } = await sql`SELECT * FROM accounts WHERE id = ${accountId}`;
-    return rows[0];
-  } catch (error) {
-    console.error('Ошибка получения счета:', error.message);
-    return null;
-  }
-}
-
-// ============ КАРТЫ ============
+// Карты
 export async function getUserCards(userId) {
   try {
-    const { rows } = await sql`
+    const client = getSqlClient();
+    const { rows } = await client`
       SELECT * FROM cards 
       WHERE user_id = ${userId} 
       ORDER BY created_at DESC
@@ -136,7 +149,6 @@ export async function getUserCards(userId) {
 
 export async function createCard(userId, cardType) {
   try {
-    // Генерируем 16-значный номер карты
     let cardNumber = '4';
     for (let i = 0; i < 15; i++) {
       cardNumber += Math.floor(Math.random() * 10);
@@ -146,7 +158,8 @@ export async function createCard(userId, cardType) {
     expiryDate.setFullYear(expiryDate.getFullYear() + 4);
     const cvv = Math.floor(Math.random() * 1000).toString().padStart(3, '0');
     
-    const { rows } = await sql`
+    const client = getSqlClient();
+    const { rows } = await client`
       INSERT INTO cards (user_id, card_number, card_type, expiry_date, cvv)
       VALUES (${userId}, ${cardNumber}, ${cardType}, ${expiryDate.toISOString().split('T')[0]}, ${cvv})
       RETURNING *
@@ -158,10 +171,11 @@ export async function createCard(userId, cardType) {
   }
 }
 
-// ============ ТРАНЗАКЦИИ ============
+// Транзакции
 export async function getUserTransactions(userId) {
   try {
-    const { rows } = await sql`
+    const client = getSqlClient();
+    const { rows } = await client`
       SELECT t.*, 
              a.account_number as from_account_number,
              a2.account_number as to_account_number
@@ -181,8 +195,10 @@ export async function getUserTransactions(userId) {
 
 export async function createTransaction(fromAccountId, toAccountNumber, amount, description = '') {
   try {
+    const client = getSqlClient();
+    
     // Находим счет получателя
-    const toAccount = await sql`
+    const toAccount = await client`
       SELECT id, user_id FROM accounts WHERE account_number = ${toAccountNumber}
     `;
     
@@ -191,7 +207,7 @@ export async function createTransaction(fromAccountId, toAccountNumber, amount, 
     }
     
     // Проверяем баланс отправителя
-    const fromAccount = await sql`
+    const fromAccount = await client`
       SELECT balance FROM accounts WHERE id = ${fromAccountId}
     `;
     
@@ -200,19 +216,19 @@ export async function createTransaction(fromAccountId, toAccountNumber, amount, 
     }
     
     // Списываем
-    await sql`
+    await client`
       UPDATE accounts SET balance = balance - ${amount} 
       WHERE id = ${fromAccountId}
     `;
     
     // Зачисляем
-    await sql`
+    await client`
       UPDATE accounts SET balance = balance + ${amount} 
       WHERE id = ${toAccount.rows[0].id}
     `;
     
     // Записываем транзакцию
-    const { rows } = await sql`
+    const { rows } = await client`
       INSERT INTO transactions (from_account_id, to_account_id, amount, description)
       VALUES (${fromAccountId}, ${toAccount.rows[0].id}, ${amount}, ${description})
       RETURNING *
@@ -224,3 +240,6 @@ export async function createTransaction(fromAccountId, toAccountNumber, amount, 
     throw error;
   }
 }
+
+// Вызываем инициализацию
+initTables();
